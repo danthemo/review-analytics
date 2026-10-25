@@ -1,0 +1,16 @@
+.env
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.idea/
+.vscode/
+.gocache/
+.gomodcache/
+*.exe
+*.log
+python-ml/artifacts/model/
+python-ml/artifacts/checkpoints/
+report.md
+report.docx
