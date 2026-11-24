@@ -1,0 +1,145 @@
+services:
+  # -------------------------------------------------------------
+  # Infrastructure: PostgreSQL Database
+  # -------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: app_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reviews_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-reviews_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal_net
+
+  # -------------------------------------------------------------
+  # Infrastructure: RabbitMQ Message Broker
+  # -------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: app_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # Web Dashboard
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal_net
+
+  # -------------------------------------------------------------
+  # Main Go HTTP-Backend (Go 1.26.5)
+  # -------------------------------------------------------------
+  go-backend:
+    build:
+      context: go-backend
+      dockerfile: Dockerfile
+    container_name: app_go_backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_PORT: "8000"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-reviews_platform}?sslmode=disable"
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/"
+      HTTP_TIMEOUT_SECONDS: "300"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      internal_net:
+        aliases:
+          - go-backend
+          - api-gateway
+
+  # -------------------------------------------------------------
+  # Python Worker 1: ML / Sentiment Analysis (Python 3.10)
+  # -------------------------------------------------------------
+  python-ml:
+    build:
+      context: python-ml
+      dockerfile: Dockerfile
+    container_name: app_python_ml
+    restart: unless-stopped
+    environment:
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/"
+      TASK_QUEUE: "tasks.ml"
+      MODEL_PATH: "/app/artifacts/model"
+    volumes:
+      - ./python-ml/artifacts:/app/artifacts
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  # -------------------------------------------------------------
+  # Python Worker 2: Parsers (Python 3.10 + Playwright + Xvfb / noVNC)
+  # -------------------------------------------------------------
+  python-parser:
+    build:
+      context: python-parser
+      dockerfile: Dockerfile
+    container_name: app_python_parser
+    restart: unless-stopped
+    shm_size: "2gb"
+    ports:
+      - "6080:6080" # noVNC live screen: http://localhost:6080/vnc.html
+    environment:
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/"
+      TASK_QUEUE: "tasks.parser"
+      PARSER_HEADLESS: "false" # Real headed browser via virtual Xvfb screen
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  # -------------------------------------------------------------
+  # Frontend UI (React + Vite)
+  # -------------------------------------------------------------
+  frontend-service:
+    build:
+      context: frontend-service
+      dockerfile: Dockerfile
+    container_name: app_frontend
+    restart: unless-stopped
+    environment:
+      VITE_USE_MOCK_API: "false"
+      VITE_API_PREFIX: "/api"
+      VITE_API_PROXY_TARGET: "http://go-backend:8000"
+    ports:
+      - "${FRONTEND_SERVICE_PORT:-5173}:5173"
+    depends_on:
+      go-backend:
+        condition: service_started
+    networks:
+      - internal_net
+
+networks:
+  internal_net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
